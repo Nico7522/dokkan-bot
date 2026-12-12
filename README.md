@@ -25,6 +25,18 @@ This program connects to an Android device using ADB (Android Debug Bridge), cap
     pip install opencv-python-headless numpy adbutils
     ```
 
+## Easy mode (Windows, no command line)
+
+1. Install [Python](https://www.python.org/downloads/) and tick **"Add python.exe to PATH"** during the installation.
+2. Download this repository (green **Code** button > **Download ZIP**) and extract it.
+3. Start your emulator (or plug in your phone with USB debugging enabled) and open Dokkan.
+4. Double-click **`start_gui.bat`**. The first launch installs what is needed, which takes a minute.
+5. Choose your device, the difficulty and the number of clears, then click **Start**.
+
+ADB is included, so you do not need to install it separately.
+
+On macOS/Linux, or if you already installed the requirements: `python gui.py`
+
 ## Usage
 
 1. Ensure your Android device is connected to your computer with USB debugging enabled.

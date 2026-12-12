@@ -37,7 +37,11 @@ device = None
 width_ratio = 1.0
 height_ratio = 1.0
 succ = 0
-args = None
+threshold = 0.81
+# Output function, replaced by the GUI to show messages in its window
+log = print
+# Rewrite the last lines in place (terminal only)
+live_terminal = True
 
 
 def threshold_type(value):
@@ -97,20 +101,34 @@ def parse_screen_size(wm_size_output):
     return int(width), int(height)
 
 
-def connect_device():
+def adb_client():
+    # adbutils starts its bundled adb server if none is running
+    return adbutils.AdbClient(host="127.0.0.1", port=5037)
+
+
+def list_devices():
+    """Return the serials of the connected devices/emulators."""
+    return [d.serial for d in adb_client().device_list()]
+
+
+def connect_device(serial=None):
     global device, width_ratio, height_ratio
     try:
-        device = adbutils.AdbClient(host="127.0.0.1", port=5037).device()
+        device = adb_client().device(serial)
+        width, height = parse_screen_size(device.shell("wm size"))
     except adbutils.AdbError as e:
-        sys.exit(f"Could not connect to a device: {e}\nRun 'adb devices' to check that your device is listed.")
+        raise RuntimeError(
+            f"Could not connect to a device: {e}\nCheck that your device or emulator is running with ADB enabled."
+        )
 
-    width, height = parse_screen_size(device.shell("wm size"))
     width_ratio = width / BASE_X
     height_ratio = height / BASE_Y
 
     overall_scale_ratio = math.hypot(width, height) / math.hypot(BASE_X, BASE_Y)
-    print(f"screen resolution: {width}x{height}")
-    print(f"screen scale ratio: {overall_scale_ratio}\n\n")
+    log(f"screen resolution: {width}x{height}")
+    log(f"screen scale ratio: {overall_scale_ratio}\n\n")
+    if (width, height) != (BASE_X, BASE_Y):
+        log(f"Warning: templates were made for {BASE_X}x{BASE_Y}, detection may be less reliable.")
 
 
 def take_screenshot():
@@ -133,7 +151,7 @@ def take_screenshot():
         return io.BytesIO(image_bytes)
 
     except Exception as e:
-        print(f"Error taking screenshot: {e}")
+        log(f"Error taking screenshot: {e}")
         return None
 
 
@@ -166,7 +184,7 @@ def find_template(screenshot_gray, template_gray):
     _, max_val, _, max_loc = cv2.minMaxLoc(result)
 
     # Return the location if the match value exceeds the threshold
-    return max_loc if max_val > args.threshold else None
+    return max_loc if max_val > threshold else None
 
 
 def tap(x, y):
@@ -192,10 +210,11 @@ def perform_action(screenshot, template, action_name, last_performed, timeout=10
     if action_name in SUCCESS_ACTIONS:
         succ += 1
 
-    clear_last_line()
-    clear_last_line()
-    print(f"Found {action_name} at location: ({location[0]}, {location[1]}) scaled coordinates: ({tap_x}, {tap_y})")
-    print(f"successes:{succ}")
+    if live_terminal:
+        clear_last_line()
+        clear_last_line()
+    log(f"Found {action_name} at location: ({location[0]}, {location[1]}) scaled coordinates: ({tap_x}, {tap_y})")
+    log(f"successes:{succ}")
 
     last_performed[action_name] = current_time
     return True
@@ -222,18 +241,21 @@ def handle_difficulty(difficulty, screenshot, actions, last_performed):
             return
 
 
-def main():
-    global args
-    args = parse_arguments()
-    connect_device()
+def run_bot(difficulty=3, successes=9999999, match_threshold=0.81, config='actions_config.json',
+            serial=None, stop_event=None):
+    """Farm until `successes` levels are cleared or `stop_event` is set."""
+    global threshold, succ
+    threshold = match_threshold
+    succ = 0
+    connect_device(serial)
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    config_path = os.path.join(script_dir, args.config)
+    config_path = os.path.join(script_dir, config)
 
     actions = load_actions_from_config(config_path)
     last_performed = {}
 
-    while succ < args.successes:
+    while succ < successes and not (stop_event and stop_event.is_set()):
         image_bytes = take_screenshot()
         if image_bytes is None:
             time.sleep(1)
@@ -241,10 +263,10 @@ def main():
         try:
             screenshot = load_image(image_bytes)
         except ValueError as e:
-            print(f"Error decoding screenshot: {e}")
+            log(f"Error decoding screenshot: {e}")
             continue
 
-        handle_difficulty(args.difficulty, screenshot, actions, last_performed)
+        handle_difficulty(difficulty, screenshot, actions, last_performed)
 
         # Higher priority actions
         if perform_action(screenshot, actions['friend_request'], 'friend_request', last_performed):
@@ -257,6 +279,14 @@ def main():
 
         if perform_action(screenshot, actions['confirm_completion'], 'confirm_completion', last_performed):
             continue
+
+
+def main():
+    args = parse_arguments()
+    try:
+        run_bot(args.difficulty, args.successes, args.threshold, args.config)
+    except RuntimeError as e:
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":
