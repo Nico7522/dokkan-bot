@@ -34,6 +34,17 @@ This program connects to an Android device using ADB (Android Debug Bridge), cap
     python main.py
     ```
 
+### Options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `-d`, `--difficulty` | `3` | Level to farm: 0 EZA, 1 Hard, 2 Z-Hard, 3 Super, 4 Super2, 5 Super3 |
+| `-s`, `--successes` | unlimited | Stop after this many cleared levels |
+| `-t`, `--threshold` | `0.81` | Minimum match score (0 to 1). Raise it if the bot taps the wrong things, lower it if templates are not recognized |
+| `-c`, `--config` | `actions_config.json` | Path to the actions config file |
+
+Example: `python main.py -d 2 -s 50 -t 0.85`
+
 ## Troubleshooting
 
 - **Device not found**: Ensure that your device is connected and USB debugging is enabled. Run `adb devices` to check if your device is listed. And check for other adb instances.

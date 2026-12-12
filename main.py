@@ -1,78 +1,126 @@
-import cv2
-import numpy as np
-import time
-from adbutils import adb
-import adbutils
-import os
+import argparse
 import io
 import json
-import os
 import math
+import os
 import sys
-import argparse
-import multiprocessing
+import time
 
-device = adbutils.AdbClient(host="127.0.0.1", port=5037).device() 
-baseY = 1520   
-baseX = 720
+import adbutils
+import cv2
+import numpy as np
+
+# Resolution the templates were captured at
+BASE_X = 720
+BASE_Y = 1520
+
+# Actions that are only triggered for a specific difficulty
+LEVELS = {
+    1: ('hard_level', 'hard_level_s'),
+    2: ('z-hard_level', 'z-hard_level_s'),
+    3: ('super_level', 'super_level_s'),
+    4: ('super2_level',),
+    5: ('super3_level',),
+}
+
+# Actions handled explicitly in the main loop (not in the generic pass)
+PRIORITY_ACTIONS = ('friend_request', 'confirm_completion')
+
+# Every level template is excluded from the generic pass, so only the
+# selected difficulty is ever tapped
+EXCLUSION_LIST = set(PRIORITY_ACTIONS) | {name for names in LEVELS.values() for name in names}
+
+# Actions that mark a cleared level
+SUCCESS_ACTIONS = ('next_level', 'attempt_again')
+
+device = None
+width_ratio = 1.0
+height_ratio = 1.0
 succ = 0
+args = None
 
-    
-result = device.shell("wm size")
-if 'size' in result:
-    resolution = result.split(":")[-1].strip()
-    width, height = resolution.split('x')
-            
-    width_ratio =  int(width) / baseX 
-    height_ratio = int(height) / baseY         
-                    
-    diagonal1 = math.sqrt(int(width)**2 + int(height)**2)
-    diagonal2 = math.sqrt(baseX**2 + baseY**2)
-    overall_scale_ratio = diagonal1 / diagonal2
-            
-    print(f"screen scale ratio: {overall_scale_ratio}\n\n")
+
+def threshold_type(value):
+    try:
+        value = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid float value: '{value}'")
+    if not 0.0 <= value <= 1.0:
+        raise argparse.ArgumentTypeError(f"threshold must be between 0 and 1, got {value}")
+    return value
+
 
 def parse_arguments():
     parser = argparse.ArgumentParser(
         description='Dokkan automation script. Farms Dokkan indefinetly on an Android device via ADB and OpenCV.'
     )
     parser.add_argument(
-        '-d', '--difficulty', 
-        type=int, 
+        '-d', '--difficulty',
+        type=int,
         choices=range(0, 6),
-        default=3, 
+        default=3,
         help='Select difficulty level (0: EZA, 1: Hard, 2: Z-Hard, 3: Super, 4: Super2, 5: Super3).'
     )
     parser.add_argument(
-        '-s', '--successes', 
-        type=int, 
-        default= 9999999, 
+        '-s', '--successes',
+        type=int,
+        default=9999999,
         help='How often the level should be cleared'
     )
     parser.add_argument(
-        '-t', '--threshold', 
-        type=float, 
+        '-t', '--threshold',
+        type=threshold_type,
         default=0.81,
-        choices=range(0, 2),
-        help='a threshold can be set to determine the minimum quality or strength of the detected features.'
+        help='Minimum match score between 0 and 1 for a template to be considered found (default: 0.81).'
     )
     parser.add_argument(
-        '-c', '--config', 
-        type=str, 
-        default='actions_config.json', 
+        '-c', '--config',
+        type=str,
+        default='actions_config.json',
         help='Path to the configuration file (JSON).'
     )
 
     return parser.parse_args()
 
+
+def parse_screen_size(wm_size_output):
+    """Parse `wm size` output. Prefers the override size when one is set."""
+    sizes = {}
+    for line in wm_size_output.splitlines():
+        if ':' in line:
+            label, value = line.split(':', 1)
+            sizes[label.strip().lower()] = value.strip()
+    resolution = sizes.get('override size') or sizes.get('physical size')
+    if not resolution:
+        raise RuntimeError(f"Could not read the screen size from 'wm size': {wm_size_output!r}")
+    width, height = resolution.split('x')
+    return int(width), int(height)
+
+
+def connect_device():
+    global device, width_ratio, height_ratio
+    try:
+        device = adbutils.AdbClient(host="127.0.0.1", port=5037).device()
+    except adbutils.AdbError as e:
+        sys.exit(f"Could not connect to a device: {e}\nRun 'adb devices' to check that your device is listed.")
+
+    width, height = parse_screen_size(device.shell("wm size"))
+    width_ratio = width / BASE_X
+    height_ratio = height / BASE_Y
+
+    overall_scale_ratio = math.hypot(width, height) / math.hypot(BASE_X, BASE_Y)
+    print(f"screen resolution: {width}x{height}")
+    print(f"screen scale ratio: {overall_scale_ratio}\n\n")
+
+
 def take_screenshot():
     try:
         # Execute the screencap command and capture the output
         result = device.shell("screencap -p", stream=True)
-        
+
         if result is None:
             raise RuntimeError("Failed to execute screencap command.")
-        
+
         # Read the screenshot data in chunks
         image_bytes = bytearray()
         chunk_size = 4096  # Adjust chunk size if needed
@@ -82,183 +130,134 @@ def take_screenshot():
                 break
             image_bytes.extend(chunk)
 
-        # Wrap in BytesIO
-        image_stream = io.BytesIO(image_bytes)
-
-        return image_stream
+        return io.BytesIO(image_bytes)
 
     except Exception as e:
         print(f"Error taking screenshot: {e}")
         return None
 
-def load_image(image_bytes):
+
+def load_image(image_bytes, flags=cv2.IMREAD_GRAYSCALE):
     # Load the image from the byte stream
-    img = cv2.imdecode(np.frombuffer(image_bytes.read(), np.uint8), cv2.IMREAD_COLOR)
+    img = cv2.imdecode(np.frombuffer(image_bytes.read(), np.uint8), flags)
     if img is None:
         raise ValueError("Image could not be loaded.")
     return img
 
-def ensure_same_type_and_depth(img, template):
-    if img.dtype != template.dtype:
-        img = img.astype(np.float32) if template.dtype == np.float32 else img.astype(np.uint8)
-        template = template.astype(np.float32) if img.dtype == np.float32 else template.astype(np.uint8)
-    return img, template
-
 
 def resize_image(image):
-    global width_ratio, height_ratio
     original_height, original_width = image.shape[:2]
-    # Calculate the new dimensions
     new_width = int(original_width * width_ratio)
     new_height = int(original_height * height_ratio)
-    # Resize the image
-    resized_image = cv2.resize(image, (new_width, new_height), interpolation=cv2.INTER_LANCZOS4)
-    
-    return resized_image
+    return cv2.resize(image, (new_width, new_height), interpolation=cv2.INTER_LANCZOS4)
+
 
 def clear_last_line():
     # Move the cursor up one line
     sys.stdout.write('\033[A')
     # Clear the line
     sys.stdout.write('\033[K')
-    # Flush the output to ensure it is displayed immediately
     sys.stdout.flush()
 
-def find_template(screenshot, template):
-    global args
-    threshold = args.threshold
-    #Convert images to grayscale
-    screenshot_gray = cv2.cvtColor(screenshot, cv2.COLOR_BGR2GRAY) if len(screenshot.shape) == 3 else screenshot
-    template_gray = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY) if len(template.shape) == 3 else template
 
-    # Resize screenshot
-    template_gray = resize_image(template_gray)
-
-    #Perform template matching
-    #min_val min_loc for dbg purposes
-    result = cv2.matchTemplate(screenshot_gray , template_gray, cv2.TM_CCOEFF_NORMED)
-    min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(result)
+def find_template(screenshot_gray, template_gray):
+    # Both images are already grayscale and the template is already scaled
+    result = cv2.matchTemplate(screenshot_gray, template_gray, cv2.TM_CCOEFF_NORMED)
+    _, max_val, _, max_loc = cv2.minMaxLoc(result)
 
     # Return the location if the match value exceeds the threshold
-    return max_loc if max_val > threshold else None
-    
+    return max_loc if max_val > args.threshold else None
+
+
 def tap(x, y):
     device.shell(f"input tap {x} {y}")
-    
-    
+
+
 def perform_action(screenshot, template, action_name, last_performed, timeout=10):
     global succ
     current_time = time.time()
     # Check if the action was recently performed and should be skipped
     if action_name in last_performed and current_time - last_performed[action_name] < timeout:
         return False
-        
-    # Attempt to find the template within the screenshot
+
     location = find_template(screenshot, template)
-    
-    if location:
-        # Calculate the center of the template for tapping
-        tap_x = int(location[0] + (template.shape[1] / 2) * width_ratio)
-        tap_y = int(location[1] + (template.shape[0] / 2) * height_ratio)
-        tap(tap_x, tap_y)
-        
-        if action_name == 'next_level':
-            succ = succ + 1
-        elif action_name == 'attempt_again':
-            succ = succ + 1 
-        
-        clear_last_line()
-        clear_last_line()
-        print(f"Found {action_name} at location: ({location[0]}, {location[1]}) scaled coordinates: ({tap_x}, {tap_y})")
-        print(f"successes:{succ}")
-        
-        last_performed[action_name] = current_time
-        return True
-    
-    return False
+    if not location:
+        return False
+
+    # Tap the center of the matched (already scaled) template
+    tap_x = int(location[0] + template.shape[1] / 2)
+    tap_y = int(location[1] + template.shape[0] / 2)
+    tap(tap_x, tap_y)
+
+    if action_name in SUCCESS_ACTIONS:
+        succ += 1
+
+    clear_last_line()
+    clear_last_line()
+    print(f"Found {action_name} at location: ({location[0]}, {location[1]}) scaled coordinates: ({tap_x}, {tap_y})")
+    print(f"successes:{succ}")
+
+    last_performed[action_name] = current_time
+    return True
+
 
 def load_actions_from_config(config_path):
+    """Load every template once, converted to grayscale and scaled to the device resolution."""
     with open(config_path, 'r') as file:
         config = json.load(file)
+
+    # Template paths are relative to the config file, not the current directory
+    config_dir = os.path.dirname(os.path.abspath(config_path))
     actions = {}
     for action_name, template_path in config['actions'].items():
-        actions[action_name] = load_image(open(template_path, 'rb'))
+        full_path = os.path.join(config_dir, template_path)
+        with open(full_path, 'rb') as template_file:
+            actions[action_name] = resize_image(load_image(template_file))
     return actions
 
+
 def handle_difficulty(difficulty, screenshot, actions, last_performed):
-    levels = {
-        1: [('hard_level', 'hard_level_s')],
-        2: [('z-hard_level', 'z-hard_level_s')],
-        3: [('super_level', 'super_level_s')],
-        4: [('super2_level',)],
-        5: [('super3_level',)]
-    }
-    
-    if difficulty == 0:
-        return
-    
-    # Retrieve levels based on difficulty
-    for level_pair in levels.get(difficulty, []):
-        for level in level_pair:
-            if perform_action(screenshot, actions[level], level, last_performed):
-                return # or continue, based on your loop structure
+    for level in LEVELS.get(difficulty, ()):
+        if perform_action(screenshot, actions[level], level, last_performed):
+            return
 
-def get_input(prompt, min_value, max_value):
-    while True:
-        try:
-            value = int(input(prompt))
-            if min_value <= value <= max_value:
-                return value
-            else:
-                print(f"Please enter an integer between {min_value} and {max_value}.")
-        except ValueError:
-            print("Invalid input. Please enter an integer.")
-                      
-def cls():
-    os.system('cls' if os.name=='nt' else 'clear')
-
-args = parse_arguments()
 
 def main():
+    global args
+    args = parse_arguments()
+    connect_device()
 
-        
     script_dir = os.path.dirname(os.path.abspath(__file__))
     config_path = os.path.join(script_dir, args.config)
-    
+
     actions = load_actions_from_config(config_path)
     last_performed = {}
-    
-    difficulty = args.difficulty
-    
-    exclusion_list = [
-    'friend_request', 
-    'confirm_completion',
-    'hard_level', 'hard_level_s', 
-    'z-hard_level', 'z-hard_level_s', 
-    'super_level', 'super_level_s'
-    'super2_level',
-    'super3_level'
-    ]
 
     while succ < args.successes:
-
         image_bytes = take_screenshot()
-        screenshot = load_image(image_bytes)
-        
-        handle_difficulty(difficulty, screenshot, actions, last_performed)
+        if image_bytes is None:
+            time.sleep(1)
+            continue
+        try:
+            screenshot = load_image(image_bytes)
+        except ValueError as e:
+            print(f"Error decoding screenshot: {e}")
+            continue
 
-        #Higher priority actions
+        handle_difficulty(args.difficulty, screenshot, actions, last_performed)
+
+        # Higher priority actions
         if perform_action(screenshot, actions['friend_request'], 'friend_request', last_performed):
             continue
-        # Iterate over the actions dictionary
+
         for action_name, template in actions.items():
-            # Check if the action name is not in the exclusion list
-            if action_name not in exclusion_list:
-                # Perform the action and check if it was successful
+            if action_name not in EXCLUSION_LIST:
                 if perform_action(screenshot, template, action_name, last_performed):
                     break
+
         if perform_action(screenshot, actions['confirm_completion'], 'confirm_completion', last_performed):
             continue
+
 
 if __name__ == "__main__":
     main()
