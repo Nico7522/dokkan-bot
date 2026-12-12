@@ -31,7 +31,7 @@ PRIORITY_ACTIONS = ('friend_request', 'confirm_completion')
 EXCLUSION_LIST = set(PRIORITY_ACTIONS) | {name for names in LEVELS.values() for name in names}
 
 # Actions that mark a cleared level
-SUCCESS_ACTIONS = ('next_level', 'attempt_again')
+SUCCESS_ACTIONS = ('next_level', 'next_level_fr', 'attempt_again')
 
 device = None
 width_ratio = 1.0

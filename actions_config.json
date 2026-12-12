@@ -9,6 +9,7 @@
         "friend_request": "./templates/friend_request_template.png",
         "friend_acc": "./templates/friend_acc_template.png",
         "next_level": "./templates/next_level_template.png",
+        "next_level_fr": "./templates/next_level_template_fr.png",
         "hard_level": "./templates/hard_level.png",
         "z-hard_level": "./templates/z-hard_level.png",
         "super_level": "./templates/super_level.png",
