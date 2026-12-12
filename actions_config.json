@@ -1,6 +1,7 @@
 {
     "actions": {
         "start_level": "./templates/start_level_template.png",
+        "start_level_fr": "./templates/start_level_template_fr.png",
         "confirm_team": "./templates/confirm_team_template.png",
         "confirm_team_fr": "./templates/confirm_team_fr_template.png",
         "collect_reward": "./templates/collect_reward_template.png",
